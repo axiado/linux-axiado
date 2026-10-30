@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+# Copyright (c) 2025-2026 Axiado Corporation
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/serial/axiado,ax3005-espi-uart.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Axiado eSPI UART
+
+maintainers:
+  - Satya Jena <sjena@axiado.com>
+  - Prasad Bolisetty <pbolisetty@axiado.com>
+
+description:
+  Host serial port over eSPI. Each of the four channels is a pair of
+  16750-compatible UARTs wired back to back inside the eSPI controller.
+  The host reaches the first one at an I/O port address, and the BMC uses
+  the second one, which has a 64-byte FIFO. The node is a child of the
+  eSPI controller, which is its interrupt parent.
+
+allOf:
+  - $ref: /schemas/serial/serial.yaml#
+
+properties:
+  compatible:
+    const: axiado,ax3005-espi-uart
+
+  reg:
+    maxItems: 1
+    description:
+      Offset and size of this channel's BMC-side UART registers in the
+      parent eSPI controller's register window. Channel n (0 to 3) is at
+      offset 0x1040 + 0x20 * n.
+
+  interrupts:
+    maxItems: 1
+    description:
+      Bit number of this channel's BMC-side UART interrupt in the parent
+      eSPI controller's CSR interrupt status register, 5 + 2 * channel.
+
+  clocks:
+    items:
+      - description: The clock the baud rate is derived from
+
+  clock-names:
+    items:
+      - const: uart_clk
+
+  axiado,io-addr:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 0xfff8
+    description:
+      Host I/O port address of the UART's first register, usually 0x3f8.
+      The host sees eight consecutive ports from there.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+  - axiado,io-addr
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        espi@330d0000 {
+            compatible = "axiado,ax3005-espi";
+            reg = <0x0 0x330d0000 0x0 0x1000>,
+                  <0x0 0x330d1000 0x0 0x1000>,
+                  <0x0 0x330d2000 0x0 0x1000>;
+            reg-names = "core", "perif", "csr";
+            interrupts = <GIC_SPI 266 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 134 IRQ_TYPE_LEVEL_HIGH>;
+            interrupt-names = "core", "csr";
+            interrupt-controller;
+            #interrupt-cells = <1>;
+            #address-cells = <1>;
+            #size-cells = <1>;
+            ranges = <0x0 0x0 0x330d0000 0x3000>;
+
+            serial@1040 {
+                compatible = "axiado,ax3005-espi-uart";
+                reg = <0x1040 0x20>;
+                interrupts = <5>;
+                clocks = <&refclk>;
+                clock-names = "uart_clk";
+                axiado,io-addr = <0x3f8>;
+            };
+        };
+    };
