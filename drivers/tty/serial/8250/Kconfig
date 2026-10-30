@@ -356,6 +356,19 @@ config SERIAL_8250_ACORN
 	  system, say Y to this option.  The driver can handle 1, 2, or 3 port
 	  cards.  If unsure, say N.
 
+config SERIAL_8250_AXIADO
+	tristate "Axiado eSPI UART support"
+	depends on AXIADO_ESPI
+	select REGMAP
+	select SERIAL_8250
+	help
+	  Provides a driver for the UARTs on the eSPI controller of Axiado
+	  SoCs, which give the host a serial port (for example COM1 at 0x3f8)
+	  that the BMC reads as a ttyS device.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called 8250_axiado.
+
 config SERIAL_8250_BCM2835AUX
 	tristate "BCM2835 auxiliar mini UART support"
 	depends on ARCH_BCM2835 || COMPILE_TEST
