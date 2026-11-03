@@ -292,6 +292,47 @@
 				axiado,addr-size = <0x4>;
 				status = "disabled";
 			};
+
+			/* UART over eSPI: interrupts = 5 + 2 * channel */
+			espi_uart0: serial@1040 {
+					compatible = "axiado,ax3005-espi-uart";
+					reg = <0x1040 0x20>;
+					interrupts = <5>;
+					clock-names = "uart_clk";
+					clocks = <&refclk>;
+					axiado,io-addr = <0x3f8>;
+					status = "disabled";
+			};
+
+			espi_uart1: serial@1060 {
+					compatible = "axiado,ax3005-espi-uart";
+					reg = <0x1060 0x20>;
+					interrupts = <7>;
+					clock-names = "uart_clk";
+					clocks = <&refclk>;
+					axiado,io-addr = <0x2f8>;
+					status = "disabled";
+			};
+
+			espi_uart2: serial@1080 {
+					compatible = "axiado,ax3005-espi-uart";
+					reg = <0x1080 0x20>;
+					interrupts = <9>;
+					clock-names = "uart_clk";
+					clocks = <&refclk>;
+					axiado,io-addr = <0x3e8>;
+					status = "disabled";
+			};
+
+			espi_uart3: serial@10a0 {
+					compatible = "axiado,ax3005-espi-uart";
+					reg = <0x10a0 0x20>;
+					interrupts = <11>;
+					clock-names = "uart_clk";
+					clocks = <&refclk>;
+					axiado,io-addr = <0x2e8>;
+					status = "disabled";
+			};
 		};
 
 		fan0: pwm-fan0@33001400 {
