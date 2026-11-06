@@ -1,0 +1,200 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/ltpi/axiado,ltpi.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Axiado LTPI (LVDS Tunneling Protocol & Interface) controller
+
+maintainers:
+  - SriNavmani A <srinavmani@axiado.com>
+  - Akhila Kavi <akavi@axiado.com>
+  - Prasad Bolisetty <pbolisetty@axiado.com>
+
+description:
+  The LTPI block tunnels low-speed signals (GPIO, I2C, UART and data) between
+  the SCM (Secure Control Module) and the HPM (Host Processor Module). It
+  exposes a GPIO controller with interrupt support. The block can be
+  memory-mapped directly, or be a child of a parent device (syscon/MFD), in
+  which case reg is an offset within the parent's register space.
+
+properties:
+  compatible:
+    oneOf:
+      - const: axiado,ax3000-ltpi
+      - const: axiado,ltpi
+        deprecated: true
+
+  reg:
+    maxItems: 1
+
+  interrupt-controller: true
+
+  '#interrupt-cells':
+    const: 2
+
+  interrupts:
+    description: Asserted when the state of an input GPIO changes.
+    maxItems: 1
+
+  axiado,ltpi-gpio-support:
+    type: boolean
+    description:
+      Advertise GPIO tunneling in the SCM local capabilities, subject to
+      the HPM remote capabilities
+
+  axiado,ltpi-i2c:
+    type: boolean
+    description:
+      Advertise I2C tunneling in the SCM local capabilities, subject to
+      the HPM remote capabilities.
+
+  axiado,ltpi-uart:
+    type: boolean
+    description:
+      Advertise UART tunneling in the SCM local capabilities, subject to
+      the HPM remote capabilities.
+
+  axiado,ltpi-data:
+    type: boolean
+    description:
+      Advertise data channel support in the SCM local capabilities, subject
+      to the HPM remote capabilities.
+
+  axiado,ltpi-disable-pull-up-resistor:
+    type: boolean
+    description: Disable the RX PHY pull-up resistor.
+
+  axiado,ltpi-disable-internal-termination:
+    type: boolean
+    description: |
+      Disable the RX PHY internal termination resistor.
+
+  axiado,ltpi-nl-gpio-count:
+    description: Number of NL GPIOs advertised in the SCM local capabilities.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 0
+    maximum: 128
+
+  axiado,ltpi-i2c-channels:
+    description: Bitmask of I2C channels advertised, bit 0 is channel 0.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 0
+    maximum: 0x3f
+
+  axiado,ltpi-i2c-echo:
+    type: boolean
+    description:
+      Advertise I2C echo support in the SCM local capabilities, subject to
+      the HPM remote capabilities.
+
+  axiado,ltpi-uart-flow-control:
+    type: boolean
+    description:
+      Advertise UART flow control support in the SCM local capabilities,
+      subject to the HPM remote capabilities.
+
+  axiado,ltpi-uart0:
+    type: boolean
+    description:
+      Advertise UART0 support in the SCM local capabilities, subject to the
+      HPM remote capabilities.
+
+  axiado,ltpi-uart1:
+    type: boolean
+    description:
+      Advertise UART1 support in the SCM local capabilities, subject to the
+      HPM remote capabilities.
+
+patternProperties:
+  "^(nl|ll)-gpio$":
+    type: object
+    additionalProperties: false
+    description: |
+      GPIO bank of the LTPI controller. A bank with ngpios = N provides 2 * N
+      GPIO lines: lines 0 to N - 1 are outputs (SCM to HPM) and lines N to
+      2 * N - 1 are inputs (HPM to SCM). Only the inputs can raise interrupts.
+        - nl-gpio: Normal Latency GPIOs tunneled over the LTPI link,
+          N up to 128.
+        - ll-gpio: Low Latency GPIOs, N up to 32.
+
+    properties:
+      gpio-controller: true
+
+      "#gpio-cells":
+        const: 2
+
+      ngpios:
+        minimum: 1
+        maximum: 128
+        description:
+          Number of output lines of the bank, which is also the number of
+          input lines. The bank provides 2 * ngpios GPIO lines in total, the
+          first ngpios are outputs and the next ngpios are inputs. Maximum 128
+          for nl-gpio and 32 for ll-gpio.
+
+      dout-init:
+        $ref: /schemas/types.yaml#/definitions/uint32-array
+        minItems: 1
+        maxItems: 4
+        description:
+          Initial output values of the GPIOs, one bit per GPIO. Each cell
+          covers 32 GPIOs, starting from GPIO 0 in the first cell (up to 4
+          cells for nl-gpio, 1 cell for ll-gpio).
+
+    required:
+      - gpio-controller
+      - "#gpio-cells"
+      - ngpios
+      - dout-init
+
+required:
+  - compatible
+  - reg
+  - interrupt-controller
+  - '#interrupt-cells'
+  - interrupts
+  - axiado,ltpi-nl-gpio-count
+  - axiado,ltpi-i2c-channels
+  - nl-gpio
+  - ll-gpio
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    ltpi@40c11800 {
+        compatible = "axiado,ltpi";
+        reg = <0x40c11800 0x400>;
+        interrupt-controller;
+        #interrupt-cells = <2>;
+        interrupts = <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH>;
+        axiado,ltpi-gpio-support;
+        axiado,ltpi-i2c;
+        axiado,ltpi-uart;
+        axiado,ltpi-data;
+        axiado,ltpi-disable-internal-termination;
+        axiado,ltpi-disable-pull-up-resistor;
+        axiado,ltpi-nl-gpio-count = <0x80>;
+        axiado,ltpi-i2c-channels = <0x3F>;
+        axiado,ltpi-i2c-echo;
+        axiado,ltpi-uart0;
+
+        nl-gpio {
+          gpio-controller;
+          #gpio-cells = <2>;
+          ngpios = <128>;
+          dout-init = <0x00000000 0x00000000 0x00000000 0x00000000>;
+        };
+
+        ll-gpio {
+          gpio-controller;
+          #gpio-cells = <2>;
+          ngpios = <32>;
+          dout-init = <0x00000000>;
+        };
+    };
+
