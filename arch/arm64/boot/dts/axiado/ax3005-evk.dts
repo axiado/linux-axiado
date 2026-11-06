@@ -110,6 +110,15 @@
 	status = "okay";
 };
 
+&ltpi0 {
+	status = "okay";
+
+	nl-gpio {
+		ngpios = <112>;
+		dout-init = <0x00000000 0x00000000 0x00000000 0x00000000>;
+	};
+};
+
 &i2c0 {
 	status = "okay";
 };
