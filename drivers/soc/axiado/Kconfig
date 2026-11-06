@@ -33,4 +33,22 @@ config AXIADO_ESPI_SNOOP
 	  To compile this driver as a module, choose M here: the module
 	  will be called axiado-espi-snoop.
 
+config AXIADO_LTPI
+	tristate "Axiado LTPI GPIO driver"
+	depends on GPIOLIB && OF
+	help
+	  This driver provides GPIO and interrupt support for the Axiado
+	  LTPI (LVDS Tunneling Protocol & Interface) block. LTPI tunnels
+	  low-speed signals (GPIO, I2C, UART and data) between the SCM
+	  and the HPM.
+
+	  This driver supports:
+	  - GPIO input/output operations
+	  - Interrupt handling for GPIO inputs
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called ltpi-axiado.
+
+	  If unsure, say N.
+
 endmenu
