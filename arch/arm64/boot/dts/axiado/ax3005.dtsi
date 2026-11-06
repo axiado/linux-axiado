@@ -1107,6 +1107,48 @@
 			status = "disabled";
 		};
 
+		ltpi0: ltpi@40c11800 {
+			compatible = "axiado,ltpi";
+			/* Base offset for regmap */
+			reg = <0x0 0x40c11800 0x0 0x400>;
+			interrupt-parent = <&gic500>;
+			interrupts = <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			/* Enable the local capabilities */
+			axiado,ltpi-gpio;
+			axiado,ltpi-i2c;
+			axiado,ltpi-uart;
+			axiado,ltpi-data;
+			axiado,ltpi-disable-internal-termination;
+			axiado,ltpi-disable-pull-up-resistor;
+			/* Number of NL GPIOs to be supported */
+			/* SCM supports maximum 128 bits - 0x80 */
+			axiado,ltpi-nl-gpio-count = <128>;
+			/* LTPI - I2C supporting channels */
+			/* bit 0 - ch 0, bit 1 - ch 1, ... */
+			/* SCM supports maximum 6 channels */
+			axiado,ltpi-i2c-channels = <0x3F>;
+			/* LTPI - I2C Echo support */
+			axiado,ltpi-i2c-echo;
+			axiado,ltpi-uart0;
+			status = "disabled";
+
+			nl-gpio {
+				gpio-controller;
+				#gpio-cells = <2>;
+				ngpios = <128>;
+				dout-init = <0x00000000 0x00000000 0x00000000 0x00000000>;
+			};
+
+			ll-gpio {
+				gpio-controller;
+				#gpio-cells = <2>;
+				ngpios = <32>;
+				dout-init = <0x00000000>;
+			};
+		};
+
 		mailbox0: mailbox@330f2000 {
 			compatible = "axiado,ax3005-mailbox";
 			reg = <0x0 0x330f2000 0x0 0x2000>,
