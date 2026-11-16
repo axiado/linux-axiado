@@ -14,13 +14,74 @@
 	#address-cells = <2>;
 	#size-cells = <2>;
 
+	clocks {
+		clk_mali: clk_mali {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <500000000>; /* 500MHz Clock half of CPU clock*/
+			clock-output-names = "clk_mali";
+		};
+
+		clk_pclk: clk_pclk {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <74250000>;
+			clock-output-names = "clk_pclk";
+		};
+
+		clk_xin: clk_xin {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <200000000>;
+			clock-output-names = "clk_xin";
+		};
+
+		pclk: clock-100000000 {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <100000000>;
+		};
+
+		refclk: clock-125000000 {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <125000000>;
+		};
+
+		sysclk: clock-200000000 {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <200000000>;
+		};
+
+		spiclk: clock-400000000 {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <400000000>;
+		};
+
+		cpu_pll_port0: clock-cpu-pll-port0 {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <1000000000>;
+		};
+
+		sp_pclk: clock-sp-pclk {
+			compatible = "fixed-factor-clock";
+			#clock-cells = <0>;
+			clocks = <&cpu_pll_port0>;
+			clock-mult = <1>;
+			clock-div = <10>;
+		};
+	};
+
 	cpus {
 		#address-cells = <2>;
 		#size-cells = <0>;
 
 		cpu0: cpu@0 {
-			compatible = "arm,cortex-a53";
 			device_type = "cpu";
+			compatible = "arm,cortex-a53";
 			reg = <0x0 0x0>;
 			enable-method = "spin-table";
 			cpu-release-addr = <0x0 0x80002fa0>;
@@ -34,8 +95,8 @@
 		};
 
 		cpu1: cpu@1 {
-			compatible = "arm,cortex-a53";
 			device_type = "cpu";
+			compatible = "arm,cortex-a53";
 			reg = <0x0 0x1>;
 			enable-method = "spin-table";
 			cpu-release-addr = <0x0 0x80002fa0>;
@@ -49,8 +110,8 @@
 		};
 
 		cpu2: cpu@2 {
-			compatible = "arm,cortex-a53";
 			device_type = "cpu";
+			compatible = "arm,cortex-a53";
 			reg = <0x0 0x2>;
 			enable-method = "spin-table";
 			cpu-release-addr = <0x0 0x80002fa0>;
@@ -64,8 +125,8 @@
 		};
 
 		cpu3: cpu@3 {
-			compatible = "arm,cortex-a53";
 			device_type = "cpu";
+			compatible = "arm,cortex-a53";
 			reg = <0x0 0x3>;
 			enable-method = "spin-table";
 			cpu-release-addr = <0x0 0x80002fa0>;
@@ -88,21 +149,28 @@
 		};
 	};
 
+	display-subsystem {
+		compatible = "axiado,display-subsystem";
+		ports = <&disp_out>;
+		memory-region = <&pci_ep_disp>;
+	};
+
 	firmware {
-		optee: optee {
-			compatible = "linaro,optee-tz";
-			method = "smc";
-		};
 		/*
 		 * MCTP over the IRoT mailbox. The co-processor owns the
 		 * windows and reports them, and the MTU, at runtime.
 		 */
-		mctp_irot:mctp-irot {
+		mctp_irot: mctp-irot {
 			compatible = "axiado,ax3005-mctp-irot";
 			mboxes = <&mailbox0 0>, /* TX channel */
 				 <&mailbox0 8>; /* RX channel */
 			mbox-names = "tx", "rx";
 			memory-region = <&irot_mctp_mem>;
+		};
+
+		optee: optee {
+			compatible = "linaro,optee-tz";
+			method = "smc";
 		};
 	};
 
@@ -142,81 +210,6 @@
 			reg = <0x0 0x87700000 0x0 0x400000>; /* 4 MB */
 			no-map;
 		};
-	};
-
-	display-subsystem {
-		compatible = "axiado,display-subsystem";
-		ports = <&disp_out>;
-		memory-region = <&pci_ep_disp>;
-	};
-
-	clocks {
-		cpu_pll_port0: clock-cpu-pll-port0 {
-			compatible = "fixed-clock";
-			#clock-cells = <0>;
-			clock-frequency = <1000000000>;
-		};
-
-		sp_pclk: clock-sp-pclk {
-			compatible = "fixed-factor-clock";
-			#clock-cells = <0>;
-			clocks = <&cpu_pll_port0>;
-			clock-mult = <1>;
-			clock-div = <10>;
-		};
-
-		refclk: clock-125000000 {
-			compatible = "fixed-clock";
-			#clock-cells = <0>;
-			clock-frequency = <125000000>;
-		};
-
-		pclk: clock-100000000 {
-			compatible = "fixed-clock";
-			#clock-cells = <0>;
-			clock-frequency = <100000000>;
-		};
-
-		sysclk: clock-200000000 {
-			compatible = "fixed-clock";
-			#clock-cells = <0>;
-			clock-frequency = <200000000>;
-		};
-
-		spiclk: clock-400000000 {
-			compatible = "fixed-clock";
-			#clock-cells = <0>;
-			clock-frequency = <400000000>;
-		};
-
-		clk_mali: clk_mali {
-			compatible = "fixed-clock";
-			#clock-cells = <0>;
-			clock-frequency = <500000000>; /* 500MHz Clock half of CPU clock*/
-			clock-output-names = "clk_mali";
-		};
-
-		clk_pclk: clk_pclk {
-			compatible = "fixed-clock";
-			#clock-cells = <0>;
-			clock-frequency = <74250000>;
-			clock-output-names = "clk_pclk";
-		};
-
-		clk_xin: clk_xin {
-			compatible = "fixed-clock";
-			#clock-cells = <0>;
-			clock-frequency = <200000000>;
-			clock-output-names = "clk_xin";
-		};
-	};
-
-	vref_reg: vref-regulator {
-		compatible = "regulator-fixed";
-		regulator-name = "vref";
-		regulator-min-microvolt = <1100000>;
-		regulator-max-microvolt = <1100000>;
-		regulator-always-on;
 	};
 
 	soc {
@@ -1578,5 +1571,13 @@
 			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW>,
 			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW>,
 			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW>;
+	};
+
+	vref_reg: vref-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vref";
+		regulator-min-microvolt = <1100000>;
+		regulator-max-microvolt = <1100000>;
+		regulator-always-on;
 	};
 };
