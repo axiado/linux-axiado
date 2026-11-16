@@ -71,7 +71,7 @@
 		stdout-path = "serial3:115200";
 	};
 
-	memory@0 {
+	memory@81000000 {
 		device_type = "memory";
 		/* Cortex-A53 will use following memory map */
 		reg = <0x0 0x81000000 0x0 0x7f000000>;
