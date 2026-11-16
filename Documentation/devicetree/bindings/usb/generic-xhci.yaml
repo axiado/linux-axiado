@@ -17,6 +17,7 @@ properties:
       - description: Armada 37xx/375/38x/8k SoCs
         items:
           - enum:
+              - axiado,ax3005-xhci
               - marvell,armada3700-xhci
               - marvell,armada-375-xhci
               - marvell,armada-380-xhci
