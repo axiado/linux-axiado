@@ -6,18 +6,19 @@ menu "AXIADO SoC drivers"
 	depends on ARCH_AXIADO || COMPILE_TEST
 
 config AXIADO_ESPI
-	tristate "Axiado eSPI Slave Controller support"
+	tristate "Axiado eSPI controller support"
 	select REGMAP
 	select REGMAP_MMIO
 	select REGMAP_IRQ
 	help
-	  Enable support for the Axiado eSPI slave controller.
+	  Provides a driver for the eSPI controller found on Axiado SoCs,
+	  which connects the BMC to the host.
 
-	  The eSPI controller provides communication between the host and the BMC
-	  over the eSPI interface, supporting peripheral, virtual wire, out-of-band,
-	  and flash channels.
+	  The driver handles the virtual wire channel and eSPI resets, and
+	  serves the KCS, port80 snoop and UART child devices.
 
-	  The driver supports direct MMIO mode based on the device tree compatible string.
+	  To compile this driver as a module, choose M here: the module
+	  will be called axiado-espi.
 
 config AXIADO_ESPI_SNOOP
 	tristate "AXIADO ESPI SNOOP support"
