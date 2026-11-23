@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+# Copyright (c) 2025-2026 Axiado Corporation
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/ipmi/axiado,ax3005-kcs-bmc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Axiado eSPI KCS BMC interface
+
+maintainers:
+  - Satya Jena <sjena@axiado.com>
+  - Rajan Patel <rpatel@axiado.com>
+  - Prasad Bolisetty <pbolisetty@axiado.com>
+
+description:
+  Keyboard Controller Style (KCS) interface for in-band IPMI between the
+  host and the BMC over eSPI. The eSPI controller has four KCS channels.
+  Host I/O accesses to a channel's data and status ports are routed to
+  its IDR, ODR, CMD and STR registers. The node is a child of the eSPI
+  controller, which is its interrupt parent.
+
+properties:
+  compatible:
+    const: axiado,ax3005-kcs-bmc
+
+  reg:
+    maxItems: 1
+    description:
+      Offset and size of this channel's IDR/ODR/CMD/STR block in the
+      parent eSPI controller's register window. Channel n (0 to 3) is
+      at offset 0x1000 + 0x10 * n.
+
+  interrupts:
+    maxItems: 1
+    description:
+      Bit number of this channel's interrupt in the parent eSPI
+      controller's CSR interrupt status register. It equals the channel
+      number.
+
+  axiado,io-addr:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 0xfffe
+    description:
+      Host I/O port address of the data register, usually 0xca2.
+
+  axiado,host-status-offset:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [1, 2, 4, 8, 16]
+    default: 1
+    description:
+      Distance in host I/O space from the data port to the status and
+      command port. 1 gives the usual IPMI layout, 0xca2 and 0xca3.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - axiado,io-addr
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        espi@330d0000 {
+            compatible = "axiado,ax3005-espi";
+            reg = <0x0 0x330d0000 0x0 0x1000>,
+                  <0x0 0x330d1000 0x0 0x1000>,
+                  <0x0 0x330d2000 0x0 0x1000>;
+            reg-names = "core", "perif", "csr";
+            interrupts = <GIC_SPI 266 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 134 IRQ_TYPE_LEVEL_HIGH>;
+            interrupt-names = "core", "csr";
+            interrupt-controller;
+            #interrupt-cells = <1>;
+            #address-cells = <1>;
+            #size-cells = <1>;
+            ranges = <0x0 0x0 0x330d0000 0x3000>;
+
+            espi-kcs@1000 {
+                compatible = "axiado,ax3005-kcs-bmc";
+                reg = <0x1000 0x10>;
+                interrupts = <0>;
+                axiado,io-addr = <0xca2>;
+                axiado,host-status-offset = <1>;
+            };
+        };
+    };
