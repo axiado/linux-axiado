@@ -275,6 +275,15 @@
 			ranges = <0x0 0x0 0x330d0000 0x3000>;
 			status = "disabled";
 
+			espi_kcs0: espi-kcs@1000 {
+				compatible = "axiado,ax3005-kcs-bmc";
+				reg = <0x1000 0x10>;
+				interrupts = <0>;
+				axiado,io-addr = <0xca2>;
+				axiado,host-status-offset = <0x1>;
+				status = "disabled";
+			};
+
 			espi_snoop: espi-snoop@10c0 {
 				compatible = "axiado,ax3005-espi-snoop";
 				reg = <0x10c0 0x10>;
