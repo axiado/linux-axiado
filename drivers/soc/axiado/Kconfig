@@ -21,16 +21,16 @@ config AXIADO_ESPI
 	  will be called axiado-espi.
 
 config AXIADO_ESPI_SNOOP
-	tristate "AXIADO ESPI SNOOP support"
+	tristate "Axiado eSPI port 80 snoop support"
 	depends on AXIADO_ESPI
 	select REGMAP
 	help
-	  This driver provides support for the Axiado eSPI Snoop interface
-	  which captures POST codes (Port 80 data) sent by the host via eSPI.
+	  Provides a driver for the eSPI port 80 snoop found on Axiado SoCs.
+	  It captures the POST codes the host writes to I/O port 0x80 and
+	  hands them to userspace tools such as snoopd through
+	  /dev/axiado-espi-snoop.
 
-	  It exposes a character device (/dev/axiado-espi-snoop) for user
-	  space tools such as snoopd to monitor POST code updates.
-
-	  If unsure, say N.
+	  To compile this driver as a module, choose M here: the module
+	  will be called axiado-espi-snoop.
 
 endmenu
