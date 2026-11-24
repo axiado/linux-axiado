@@ -1,548 +1,389 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Axiado eSPI Snoop Driver
+ * Axiado eSPI port 80 snoop driver
  * Copyright (c) 2025-2026 Axiado Corporation
  */
 
-#include <linux/module.h>
-#include <linux/init.h>
-#include <linux/platform_device.h>
-#include <linux/of.h>
-#include <linux/of_device.h>
-#include <linux/interrupt.h>
-#include <linux/io.h>
-#include <linux/kfifo.h>
-#include <linux/miscdevice.h>
+#include <linux/bits.h>
+#include <linux/container_of.h>
+#include <linux/device.h>
 #include <linux/fs.h>
+#include <linux/interrupt.h>
+#include <linux/kfifo.h>
+#include <linux/limits.h>
+#include <linux/miscdevice.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/platform_device.h>
 #include <linux/poll.h>
-#include <linux/slab.h>
-#include <linux/uaccess.h>
-#include <linux/spinlock.h>
-#include <linux/delay.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/spinlock.h>
+#include <linux/uaccess.h>
+#include <linux/wait.h>
+#include <linux/wordpart.h>
 
-#include "axiado-espi.h"
+#define DEVICE_NAME			"axiado-espi-snoop"
 
-#define DRIVER_NAME "axiado-espi-snoop"
-#define SNOOP_DEVICE_NAME "axiado-espi-snoop"
+/* One u32 per code; holds a full AMD host boot (~15,500 codes) */
+#define ESPI_SNOOP_KFIFO_SIZE		16384
+#define ESPI_SNOOP_READ_MAX		64	/* codes copied per read() */
+/* Codes per ISR pass; the level IRQ fires again for any left */
+#define ESPI_SNOOP_DRAIN_MAX		256
+#define ESPI_SNOOP_DEFAULT_ADDR_SIZE	4	/* binding default: 0x80-0x83 */
 
-#define AXIADO_ESPI_SNOOP_FIFO_SIZE	256
-#define MAX_READ_LIMIT			256
+/* Peripheral (Section B) registers */
+#define ESPI_PERIF_BASE				0x1000	/* in the parent's window */
+#define ESPI_PERIF_PC_FIFO			0x0C0
 
-/* Section B register offsets for PostCode FIFO data access */
-#define PC_FIFO_DATA_REG		0x0C0
-#define PC_CMD_FIFO_DATA_REG		0x0D8
-
-/* eSPI ATU register definitions for PostCode FIFO - Section C offsets */
-#define ATU_RX_FIFO_START_LSB		0x040
-#define ATU_RX_FIFO_START_MSB		0x044
-#define ATU_RX_FIFO_END_LSB		0x0C8
-#define ATU_RX_FIFO_END_MSB		0x0CC
-
-/* ATU Control Registers - Section C */
-#define ATU_ENABLE			0x150
-#define ATU_ENABLE_RX_FIFO		BIT(8)
-
-/* Interrupt Registers - Section C */
-#define ATU_ISR				0x168
-#define ATU_ISR_MASK			0x16C
-
-/* PostCode FIFO interrupt bits in ISR - Must match regmap IRQ definitions */
-#define ISR_PC_RX_FIFO_EMPTY		BIT(12)
-#define ISR_PC_RX_FIFO_NOT_EMPTY	BIT(13)
-#define ISR_PC_RX_FIFO_FULL		BIT(14)
-
-/* FIFO Status Registers - Section C */
-#define ATU_DATA_AVAIL			0x1A0
-#define ATU_PTR				0x1A8
-#define ATU_SOFT_RST			0x1B8
-
-/* CMD FIFO Registers - Section C */
-#define ATU_DATA_AVAIL_CMD		0x1BC
-#define ATU_PTR_CMD			0x1C0
-#define ATU_CMD_FIFO			0x1C8
-
-/* PostCode FIFO data available mask */
-#define PC_RX_FIFO_DATA_MASK		0x1FF
-
-/* PostCode FIFO pointer masks */
-#define PC_RX_FIFO_WR_PTR_MASK		0xFF
-#define PC_RX_FIFO_RD_PTR_MASK		0xFF00
-#define PC_RX_FIFO_RD_PTR_SHIFT		8
-
-/* PostCode FIFO reset bits */
-#define SOFT_RST_PC_FIFO_WPTR		BIT(0)
-#define SOFT_RST_PC_FIFO_RPTR		BIT(1)
+/* CSR (Section C) registers */
+#define ESPI_CSR_ATU_RX_FIFO_START_LSB		0x040
+#define ESPI_CSR_ATU_RX_FIFO_START_MSB		0x044
+#define ESPI_CSR_ATU_RX_FIFO_END_LSB		0x0C8
+#define ESPI_CSR_ATU_RX_FIFO_END_MSB		0x0CC
+#define ESPI_CSR_ATU_EN				0x150
+#define   ESPI_CSR_ATU_EN_RX_FIFO		BIT(8)
+#define ESPI_CSR_DATA_AVAIL			0x1A0
+#define   ESPI_CSR_DATA_AVAIL_PC_RX_FIFO	GENMASK(8, 0)
+#define ESPI_CSR_SOFT_RST			0x1B8
+#define   ESPI_CSR_SOFT_RST_PC_RX_FIFO_WPTR	BIT(0)
+#define   ESPI_CSR_SOFT_RST_PC_RX_FIFO_RPTR	BIT(1)
 
 /**
- * struct axiado_espi_snoop - Snoop driver data
- * @dev: Platform device
- * @hw_cfg: Peripheral and ATU regmaps from the parent eSPI controller
- * (struct ax_espi_hw_cfg, shared across eSPI child drivers)
- * @fifo: Standard Linux kfifo for POST codes
+ * struct ax_espi_snoop - eSPI port 80 snoop driver data
+ * @dev: Device
+ * @perif_regmap: Parent eSPI controller's peripheral (Section B) regmap
+ * @csr_regmap: Parent eSPI controller's CSR (Section C) regmap
+ * @fifo: POST codes, one u32 per code; oldest dropped when full
  * @wq: Wait queue for poll/read operations
- * @miscdev: Misc device
  * @fifo_lock: Spinlock for kfifo protection (no regmap calls while held)
- * @irq: Virtual IRQ number from the parent eSPI controller's IRQ domain
- * @use_cmd_fifo: Flag to use CMD FIFO for additional metadata
- * @io_addr: I/O port address from host perspective
- * @addr_size: Size of address range
+ * @miscdev: /dev/axiado-espi-snoop
+ * @in_use: Bit 0 set while a reader has the device open
  */
-struct axiado_espi_snoop {
+struct ax_espi_snoop {
 	struct device *dev;
-	struct ax_espi_hw_cfg hw_cfg;
+	struct regmap *perif_regmap;
+	struct regmap *csr_regmap;
 
-	DECLARE_KFIFO(fifo, u32, AXIADO_ESPI_SNOOP_FIFO_SIZE);
+	DECLARE_KFIFO_PTR(fifo, u32);
 	wait_queue_head_t wq;
 	spinlock_t fifo_lock;  /* Protects kfifo only - no regmap calls */
 
 	struct miscdevice miscdev;
-	int irq;
-	bool use_cmd_fifo;
-	u32 io_addr;
-	u32 addr_size;
+	unsigned long in_use;
 };
 
-/* Register access helpers - peripheral (Section B) registers */
-static inline int snoop_reg_read(struct axiado_espi_snoop *snoop, u32 offset, u32 *val)
+static struct ax_espi_snoop *file_to_ax_espi_snoop(struct file *file)
 {
-	int ret = regmap_read(snoop->hw_cfg.perif_regmap, offset, val);
-
-	if (ret)
-		dev_err(snoop->dev, "Failed to read register 0x%x: %d\n",
-			offset, ret);
-	return ret;
-}
-
-static inline int snoop_reg_write(struct axiado_espi_snoop *snoop, u32 offset, u32 val)
-{
-	int ret = regmap_write(snoop->hw_cfg.perif_regmap, offset, val);
-
-	if (ret)
-		dev_err(snoop->dev, "Failed to write register 0x%x: %d\n",
-			offset, ret);
-	return ret;
-}
-
-static inline int snoop_reg_update_bits(struct axiado_espi_snoop *snoop,
-					u32 offset, u32 mask, u32 val)
-{
-	int ret = regmap_update_bits(snoop->hw_cfg.perif_regmap, offset,
-				      mask, val);
-
-	if (ret)
-		dev_err(snoop->dev, "Failed to update register 0x%x: %d\n",
-			offset, ret);
-	return ret;
-}
-
-/* Register access helpers - ATU/CSR (Section C) registers */
-static inline int snoop_atu_read(struct axiado_espi_snoop *snoop, u32 offset, u32 *val)
-{
-	int ret = regmap_read(snoop->hw_cfg.atu_regmap, offset, val);
-
-	if (ret)
-		dev_err(snoop->dev, "Failed to read ATU register 0x%x: %d\n",
-			offset, ret);
-	return ret;
-}
-
-static inline int snoop_atu_write(struct axiado_espi_snoop *snoop, u32 offset, u32 val)
-{
-	int ret = regmap_write(snoop->hw_cfg.atu_regmap, offset, val);
-
-	if (ret)
-		dev_err(snoop->dev, "Failed to write ATU register 0x%x: %d\n",
-			offset, ret);
-	return ret;
-}
-
-static inline int snoop_atu_update_bits(struct axiado_espi_snoop *snoop,
-					u32 offset, u32 mask, u32 val)
-{
-	int ret = regmap_update_bits(snoop->hw_cfg.atu_regmap, offset,
-				      mask, val);
-
-	if (ret)
-		dev_err(snoop->dev, "Failed to update ATU register 0x%x: %d\n",
-			offset, ret);
-	return ret;
-}
-
-/**
- * axiado_snoop_get_resources() - Fetch regmaps/bases from the parent eSPI
- * controller
- * @snoop: Pointer to Snoop driver private data structure
- * @pdev: Platform device
- * The Snoop device operates via the parent eSPI controller's own MMIO
- * regmaps, so all register access can go through the snoop_reg_*()/
- * snoop_atu_*() helpers unconditionally.
- * Return: 0 on success, negative error code on failure
- */
-static int axiado_snoop_get_resources(struct axiado_espi_snoop *snoop,
-				      struct platform_device *pdev)
-{
-	struct ax_espi *espi;
-
-	espi = dev_get_drvdata(pdev->dev.parent);
-	if (!espi)
-		return dev_err_probe(snoop->dev, -ENODEV,
-				      "Failed to get parent eSPI controller data\n");
-
-	snoop->hw_cfg.perif_regmap = espi->perif_regmap;
-	if (!snoop->hw_cfg.perif_regmap)
-		return dev_err_probe(snoop->dev, -ENODEV,
-				      "Parent eSPI controller missing peripheral regmap\n");
-
-	snoop->hw_cfg.atu_regmap = espi->atu_regmap;
-	if (!snoop->hw_cfg.atu_regmap)
-		return dev_err_probe(snoop->dev, -ENODEV,
-				      "Parent eSPI controller missing ATU/CSR regmap\n");
-
-	return 0;
-}
-
-static struct axiado_espi_snoop *snoop_file_to_snoop_axiado(struct file *file)
-{
-	return container_of(file->private_data, struct axiado_espi_snoop,
+	return container_of(file->private_data, struct ax_espi_snoop,
 			     miscdev);
 }
 
-static void put_fifo_with_discard(struct axiado_espi_snoop *snoop_axiado, u32 val)
+static void ax_espi_snoop_put_code(struct ax_espi_snoop *snoop, u32 val)
 {
 	unsigned long flags;
 
-	spin_lock_irqsave(&snoop_axiado->fifo_lock, flags);
-	if (kfifo_is_full(&snoop_axiado->fifo))
-		kfifo_skip(&snoop_axiado->fifo);
-	if (kfifo_in(&snoop_axiado->fifo, &val, sizeof(val)) != sizeof(val)) {
-		spin_unlock_irqrestore(&snoop_axiado->fifo_lock, flags);
-		return;
-	}
-	spin_unlock_irqrestore(&snoop_axiado->fifo_lock, flags);
-	wake_up_interruptible(&snoop_axiado->wq);
+	/* The reader takes the same lock, so dropping the oldest is safe */
+	spin_lock_irqsave(&snoop->fifo_lock, flags);
+	if (kfifo_is_full(&snoop->fifo))
+		kfifo_skip(&snoop->fifo);
+	kfifo_put(&snoop->fifo, val);
+	spin_unlock_irqrestore(&snoop->fifo_lock, flags);
 }
 
-static bool axiado_snoop_read_fifo_data(struct axiado_espi_snoop *snoop_axiado, u32 *data)
+static bool ax_espi_snoop_pop_code(struct ax_espi_snoop *snoop, u32 *code)
 {
-	u32 data_avail, fifo_data;
-	u32 fifo_data_reg;
+	u32 avail;
+
+	if (regmap_read(snoop->csr_regmap, ESPI_CSR_DATA_AVAIL, &avail) ||
+	    !(avail & ESPI_CSR_DATA_AVAIL_PC_RX_FIFO))
+		return false;
+
+	return !regmap_read(snoop->perif_regmap, ESPI_PERIF_PC_FIFO, code);
+}
+
+static void ax_espi_snoop_reset_fifo(struct ax_espi_snoop *snoop)
+{
+	u32 rst = ESPI_CSR_SOFT_RST_PC_RX_FIFO_WPTR | ESPI_CSR_SOFT_RST_PC_RX_FIFO_RPTR;
+
+	regmap_update_bits(snoop->csr_regmap, ESPI_CSR_SOFT_RST, rst, rst);
+	regmap_update_bits(snoop->csr_regmap, ESPI_CSR_SOFT_RST, rst, 0);
+}
+
+static int ax_espi_snoop_enable_atu(struct ax_espi_snoop *snoop, u32 io_addr,
+				    u32 addr_size)
+{
+	u64 start = io_addr;
+	u64 end = start + addr_size - 1;
+	const struct reg_sequence range[] = {
+		{ ESPI_CSR_ATU_RX_FIFO_START_LSB, lower_32_bits(start) },
+		{ ESPI_CSR_ATU_RX_FIFO_START_MSB, upper_32_bits(start) },
+		{ ESPI_CSR_ATU_RX_FIFO_END_LSB, lower_32_bits(end) },
+		{ ESPI_CSR_ATU_RX_FIFO_END_MSB, upper_32_bits(end) },
+	};
 	int ret;
 
-	ret = snoop_atu_read(snoop_axiado, ATU_DATA_AVAIL, &data_avail);
+	ret = regmap_multi_reg_write(snoop->csr_regmap, range, ARRAY_SIZE(range));
 	if (ret)
-		return false;
+		return ret;
 
-	if ((data_avail & PC_RX_FIFO_DATA_MASK) == 0) {
-		dev_dbg(snoop_axiado->dev, "No data available in PC FIFO\n");
-		return false;
+	return regmap_update_bits(snoop->csr_regmap, ESPI_CSR_ATU_EN,
+				  ESPI_CSR_ATU_EN_RX_FIFO, ESPI_CSR_ATU_EN_RX_FIFO);
+}
+
+static void ax_espi_snoop_disable_atu(void *data)
+{
+	struct ax_espi_snoop *snoop = data;
+
+	regmap_update_bits(snoop->csr_regmap, ESPI_CSR_ATU_EN, ESPI_CSR_ATU_EN_RX_FIFO, 0);
+}
+
+static irqreturn_t ax_espi_snoop_isr(int irq, void *arg)
+{
+	struct ax_espi_snoop *snoop = arg;
+	u32 code;
+	int n = 0;
+
+	/* Drain to empty: a full FIFO stalls the host's eSPI traffic */
+	while (n < ESPI_SNOOP_DRAIN_MAX &&
+	       ax_espi_snoop_pop_code(snoop, &code)) {
+		/* 1-byte 0xB0 reads 0x000000B0; 4-byte B2 00 10 EE reads 0xEE1000B2 */
+		ax_espi_snoop_put_code(snoop, code);
+		n++;
 	}
 
-	fifo_data_reg = snoop_axiado->use_cmd_fifo ? PC_CMD_FIFO_DATA_REG
-						    : PC_FIFO_DATA_REG;
+	if (!n)
+		return IRQ_NONE;
 
-	ret = snoop_reg_read(snoop_axiado, fifo_data_reg, &fifo_data);
-	if (ret)
-		return false;
+	/* One wake-up for the whole batch */
+	wake_up_interruptible(&snoop->wq);
 
-	*data = (u32)(fifo_data & 0xFFFFFFFF);
-	dev_dbg(snoop_axiado->dev,
-		"Read POST code: 0x%02X from PC FIFO (Section B offset 0x%x)\n",
-		*data, fifo_data_reg);
-	return true;
-}
-
-static void axiado_snoop_reset_fifo(struct axiado_espi_snoop *snoop_axiado)
-{
-	snoop_atu_update_bits(snoop_axiado, ATU_SOFT_RST,
-			      SOFT_RST_PC_FIFO_WPTR | SOFT_RST_PC_FIFO_RPTR,
-			      SOFT_RST_PC_FIFO_WPTR | SOFT_RST_PC_FIFO_RPTR);
-
-	snoop_atu_update_bits(snoop_axiado, ATU_SOFT_RST,
-			      SOFT_RST_PC_FIFO_WPTR | SOFT_RST_PC_FIFO_RPTR, 0);
-
-	dev_dbg(snoop_axiado->dev, "PostCode FIFO reset completed\n");
-}
-
-static int axiado_snoop_configure_atu(struct axiado_espi_snoop *snoop_axiado)
-{
-	u64 start_addr = snoop_axiado->io_addr;
-	u64 end_addr = snoop_axiado->io_addr + snoop_axiado->addr_size - 1;
-	int ret;
-
-	ret = snoop_atu_write(snoop_axiado, ATU_RX_FIFO_START_LSB,
-			      (u32)(start_addr & 0xFFFFFFFF));
-	if (ret)
-		return ret;
-
-	ret = snoop_atu_write(snoop_axiado, ATU_RX_FIFO_START_MSB,
-			      (u32)(start_addr >> 32));
-	if (ret)
-		return ret;
-
-	ret = snoop_atu_write(snoop_axiado, ATU_RX_FIFO_END_LSB,
-			      (u32)(end_addr & 0xFFFFFFFF));
-	if (ret)
-		return ret;
-
-	ret = snoop_atu_write(snoop_axiado, ATU_RX_FIFO_END_MSB,
-			      (u32)(end_addr >> 32));
-	if (ret)
-		return ret;
-
-	ret = snoop_atu_update_bits(snoop_axiado, ATU_ENABLE,
-				    ATU_ENABLE_RX_FIFO, ATU_ENABLE_RX_FIFO);
-	if (ret)
-		return ret;
-
-	dev_dbg(snoop_axiado->dev,
-		"Configured ATU for Snoop: range 0x%llx-0x%llx\n",
-		start_addr, end_addr);
-	return 0;
-}
-
-static void axiado_snoop_disable_atu(struct axiado_espi_snoop *snoop_axiado)
-{
-	snoop_atu_update_bits(snoop_axiado, ATU_ENABLE, ATU_ENABLE_RX_FIFO, 0);
-	dev_dbg(snoop_axiado->dev, "Disabled ATU for PostCode\n");
-}
-
-static irqreturn_t axiado_snoop_irq_handler(int irq, void *data)
-{
-	struct axiado_espi_snoop *snoop_axiado = data;
-	u32 post_code, p_data;
-	int count = 0;
-
-	dev_dbg(snoop_axiado->dev, "PostCode virtual interrupt: IRQ %d\n", irq);
-
-	/*
-	 * Read all available POST codes from FIFO with bounds checking.
-	 * NOTE: axiado_snoop_read_fifo_data() makes regmap calls that can
-	 * sleep, so we CANNOT hold spinlocks during this loop.
-	 */
-	while (count < MAX_READ_LIMIT &&
-	       axiado_snoop_read_fifo_data(snoop_axiado, &post_code)) {
-		/*
-		 * Convert hardware big-endian POST code to CPU endianness.
-		 * The Snoop hardware provides data in big-endian format.
-		 */
-		p_data = be32_to_cpu(post_code);
-		put_fifo_with_discard(snoop_axiado, p_data);
-		dev_dbg(snoop_axiado->dev, "Received Snoop Code: %08X (count:%d)\n",
-			p_data, count);
-		count++;
-	}
-
-	if (count == MAX_READ_LIMIT)
-		dev_warn(snoop_axiado->dev,
-			 "Hit maximum read limit (%d) in IRQ handler\n",
-			 MAX_READ_LIMIT);
+	if (n == ESPI_SNOOP_DRAIN_MAX)
+		dev_dbg(snoop->dev, "Drained %d codes, more pending\n", n);
 
 	return IRQ_HANDLED;
 }
 
-static ssize_t axiado_snoop_read(struct file *filp, char __user *buf,
-				 size_t count, loff_t *ppos)
+static ssize_t ax_espi_snoop_read(struct file *filp, char __user *buf,
+				  size_t count, loff_t *ppos)
 {
-	struct axiado_espi_snoop *snoop_axiado = snoop_file_to_snoop_axiado(filp);
-	unsigned int copied;
-	int ret = 0;
+	struct ax_espi_snoop *snoop = file_to_ax_espi_snoop(filp);
+	u32 codes[ESPI_SNOOP_READ_MAX];
+	unsigned int max, n;
+	int ret;
 
-	if (count == 0)
-		return 0;
+	/* Each POST code is one u32; a read returns whole codes only */
+	if (count < sizeof(u32))
+		return -EINVAL;
 
-	if (kfifo_is_empty(&snoop_axiado->fifo)) {
+	max = min_t(size_t, count / sizeof(u32), ARRAY_SIZE(codes));
+
+	/* Another thread on this file may take the codes first: wait again */
+	for (;;) {
+		n = kfifo_out_spinlocked(&snoop->fifo, codes, max,
+					 &snoop->fifo_lock);
+		if (n)
+			break;
 		if (filp->f_flags & O_NONBLOCK)
 			return -EAGAIN;
-		ret = wait_event_interruptible(snoop_axiado->wq,
-					       !kfifo_is_empty(&snoop_axiado->fifo));
-		if (ret == -ERESTARTSYS)
-			return -EINTR;
+		ret = wait_event_interruptible(snoop->wq,
+					       !kfifo_is_empty(&snoop->fifo));
+		if (ret)
+			return ret;
 	}
 
-	ret = kfifo_to_user(&snoop_axiado->fifo, buf, count, &copied);
-	if (ret)
+	if (copy_to_user(buf, codes, n * sizeof(u32)))
 		return -EFAULT;
 
-	dev_dbg(snoop_axiado->dev, "Read %u bytes\n", copied);
-	return copied;
+	return n * sizeof(u32);
 }
 
-static __poll_t axiado_snoop_poll(struct file *filp,
-				  struct poll_table_struct *wait)
+static __poll_t ax_espi_snoop_poll(struct file *filp,
+				   struct poll_table_struct *wait)
 {
-	struct axiado_espi_snoop *snoop_axiado = snoop_file_to_snoop_axiado(filp);
+	struct ax_espi_snoop *snoop = file_to_ax_espi_snoop(filp);
 
-	poll_wait(filp, &snoop_axiado->wq, wait);
-	return !kfifo_is_empty(&snoop_axiado->fifo) ? EPOLLIN : 0;
+	poll_wait(filp, &snoop->wq, wait);
+	return !kfifo_is_empty(&snoop->fifo) ? EPOLLIN | EPOLLRDNORM : 0;
 }
 
-static int axiado_snoop_open(struct inode *inode, struct file *filp)
+/* One reader only: each POST code reaches a single reader */
+static int ax_espi_snoop_open(struct inode *inode, struct file *filp)
 {
-	struct axiado_espi_snoop *snoop_axiado = snoop_file_to_snoop_axiado(filp);
+	struct ax_espi_snoop *snoop = file_to_ax_espi_snoop(filp);
 
-	dev_dbg(snoop_axiado->dev, "PostCode device opened\n");
+	if (test_and_set_bit(0, &snoop->in_use))
+		return -EBUSY;
+
+	if (!try_module_get(snoop->dev->parent->driver->owner)) {
+		clear_bit(0, &snoop->in_use);
+		return -ENODEV;
+	}
+
+	return stream_open(inode, filp);
+}
+
+static int ax_espi_snoop_release(struct inode *inode, struct file *filp)
+{
+	struct ax_espi_snoop *snoop = file_to_ax_espi_snoop(filp);
+
+	module_put(snoop->dev->parent->driver->owner);
+	clear_bit(0, &snoop->in_use);
 	return 0;
 }
 
-static int axiado_snoop_release(struct inode *inode, struct file *filp)
-{
-	struct axiado_espi_snoop *snoop_axiado = snoop_file_to_snoop_axiado(filp);
-
-	dev_dbg(snoop_axiado->dev, "eSPI Snoop device closed\n");
-	return 0;
-}
-
-static const struct file_operations axiado_snoop_fops = {
+static const struct file_operations ax_espi_snoop_fops = {
 	.owner = THIS_MODULE,
-	.open = axiado_snoop_open,
-	.release = axiado_snoop_release,
-	.read = axiado_snoop_read,
-	.poll = axiado_snoop_poll,
-	.llseek = noop_llseek,
+	.open = ax_espi_snoop_open,
+	.release = ax_espi_snoop_release,
+	.read = ax_espi_snoop_read,
+	.poll = ax_espi_snoop_poll,
 };
 
-static int axiado_snoop_setup_device(struct axiado_espi_snoop *snoop_axiado)
+static void ax_espi_snoop_misc_unregister(void *data)
+{
+	misc_deregister(data);
+}
+
+static int ax_espi_snoop_misc_register(struct ax_espi_snoop *snoop)
 {
 	int ret;
 
-	snoop_axiado->miscdev.minor = MISC_DYNAMIC_MINOR;
-	snoop_axiado->miscdev.name = SNOOP_DEVICE_NAME;
-	snoop_axiado->miscdev.fops = &axiado_snoop_fops;
-	snoop_axiado->miscdev.parent = snoop_axiado->dev;
+	snoop->miscdev.minor = MISC_DYNAMIC_MINOR;
+	snoop->miscdev.name = DEVICE_NAME;
+	snoop->miscdev.fops = &ax_espi_snoop_fops;
+	snoop->miscdev.parent = snoop->dev;
 
-	ret = misc_register(&snoop_axiado->miscdev);
+	ret = misc_register(&snoop->miscdev);
 	if (ret)
-		return dev_err_probe(snoop_axiado->dev, ret,
+		return dev_err_probe(snoop->dev, ret,
 				      "Failed to register misc device\n");
 
-	return 0;
+	return devm_add_action_or_reset(snoop->dev,
+					ax_espi_snoop_misc_unregister,
+					&snoop->miscdev);
 }
 
-static void axiado_snoop_cleanup_device(struct axiado_espi_snoop *snoop_axiado)
+static void ax_espi_snoop_free_kfifo(void *data)
 {
-	misc_deregister(&snoop_axiado->miscdev);
+	struct ax_espi_snoop *snoop = data;
+
+	kfifo_free(&snoop->fifo);
 }
 
-static int axiado_snoop_probe(struct platform_device *pdev)
+static int ax_espi_snoop_probe(struct platform_device *pdev)
 {
-	struct axiado_espi_snoop *snoop_axiado;
-	int ret;
-	u32 io_addr, addr_size;
+	struct ax_espi_snoop *snoop;
+	u32 reg, io_addr, addr_size = ESPI_SNOOP_DEFAULT_ADDR_SIZE;
+	int irq, ret;
 
-	snoop_axiado = devm_kzalloc(&pdev->dev, sizeof(*snoop_axiado), GFP_KERNEL);
-	if (!snoop_axiado)
+	snoop = devm_kzalloc(&pdev->dev, sizeof(*snoop), GFP_KERNEL);
+	if (!snoop)
 		return -ENOMEM;
 
-	snoop_axiado->dev = &pdev->dev;
+	snoop->dev = &pdev->dev;
+	platform_set_drvdata(pdev, snoop);
 
-	spin_lock_init(&snoop_axiado->fifo_lock);
-	init_waitqueue_head(&snoop_axiado->wq);
+	spin_lock_init(&snoop->fifo_lock);
+	init_waitqueue_head(&snoop->wq);
 
-	ret = of_property_read_u32(pdev->dev.of_node, "io-addr", &io_addr);
+	ret = device_property_read_u32(&pdev->dev, "reg", &reg);
 	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "Missing reg\n");
+	if (reg != ESPI_PERIF_BASE + ESPI_PERIF_PC_FIFO)
+		return dev_err_probe(&pdev->dev, -EINVAL, "Bad reg 0x%x\n", reg);
+
+	ret = device_property_read_u32(&pdev->dev, "axiado,io-addr", &io_addr);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "Missing axiado,io-addr\n");
+
+	/* Optional: addr_size keeps its default when the property is absent */
+	device_property_read_u32(&pdev->dev, "axiado,addr-size", &addr_size);
+	/* Host I/O ports are 16 bits: the whole range must fit */
+	if (!addr_size || io_addr > U16_MAX || addr_size > U16_MAX - io_addr + 1)
 		return dev_err_probe(&pdev->dev, -EINVAL,
-				      "Missing io-addr property\n");
-	snoop_axiado->io_addr = io_addr;
+				     "Bad I/O range: axiado,io-addr 0x%x, axiado,addr-size %u\n",
+				     io_addr, addr_size);
 
-	ret = of_property_read_u32(pdev->dev.of_node, "addr-size", &addr_size);
-	if (ret) {
-		addr_size = 4;
-		dev_dbg(&pdev->dev, "Using default addr-size: %u\n", addr_size);
-	}
-	snoop_axiado->addr_size = addr_size;
-
-	snoop_axiado->use_cmd_fifo = of_property_read_bool(pdev->dev.of_node,
-							   "use-cmd-fifo");
-
-	INIT_KFIFO(snoop_axiado->fifo);
-
-	ret = axiado_snoop_get_resources(snoop_axiado, pdev);
+	ret = kfifo_alloc(&snoop->fifo, ESPI_SNOOP_KFIFO_SIZE, GFP_KERNEL);
 	if (ret)
 		return ret;
 
-	snoop_axiado->irq = platform_get_irq(pdev, 0);
-	if (snoop_axiado->irq < 0)
-		return dev_err_probe(&pdev->dev, snoop_axiado->irq,
-				      "Failed to get virtual IRQ from device tree\n");
-
-	dev_dbg(&pdev->dev,
-		"Using virtual IRQ %d from perif regmap IRQ domain\n",
-		snoop_axiado->irq);
-
-	ret = axiado_snoop_configure_atu(snoop_axiado);
+	ret = devm_add_action_or_reset(&pdev->dev, ax_espi_snoop_free_kfifo,
+				       snoop);
 	if (ret)
-		dev_err(&pdev->dev, "Failed to configure ATU for PostCode: %d\n", ret);
+		return ret;
 
-	axiado_snoop_reset_fifo(snoop_axiado);
+	snoop->perif_regmap = dev_get_regmap(pdev->dev.parent, "perif");
+	snoop->csr_regmap = dev_get_regmap(pdev->dev.parent, "csr");
+	if (!snoop->perif_regmap || !snoop->csr_regmap)
+		return dev_err_probe(&pdev->dev, -ENODEV,
+				     "Missing parent regmaps\n");
 
-	ret = devm_request_threaded_irq(&pdev->dev, snoop_axiado->irq, NULL,
-					axiado_snoop_irq_handler,
-					IRQF_ONESHOT | IRQF_TRIGGER_HIGH,
-					"axiado-snoop-axiado", snoop_axiado);
-	if (ret) {
-		dev_err_probe(&pdev->dev, ret, "Failed to request virtual IRQ\n");
-		goto err_disable_atu;
-	}
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return dev_err_probe(&pdev->dev, irq, "Failed to get IRQ\n");
 
-	snoop_atu_update_bits(snoop_axiado, ATU_ISR_MASK,
-			      ISR_PC_RX_FIFO_NOT_EMPTY, ISR_PC_RX_FIFO_NOT_EMPTY);
+	/* Start clean: the ATU may still be on from before a BMC reboot */
+	ax_espi_snoop_disable_atu(snoop);
+	ax_espi_snoop_reset_fifo(snoop);
 
-	ret = axiado_snoop_setup_device(snoop_axiado);
+	/* Requesting the IRQ unmasks our bit in the parent's CSR mask */
+	ret = devm_request_threaded_irq(&pdev->dev, irq, NULL,
+					ax_espi_snoop_isr,
+					IRQF_ONESHOT,
+					DEVICE_NAME, snoop);
 	if (ret)
-		goto err_disable_atu;
+		return dev_err_probe(&pdev->dev, ret,
+				     "Failed to request IRQ\n");
 
-	/*
-	 * UNMASK PostCode interrupts to enable them.
-	 * Writing 0 to mask bit = UNMASK = ENABLE interrupt.
-	 * This is the key step that enables PostCode interrupt delivery.
-	 */
-	snoop_atu_update_bits(snoop_axiado, ATU_ISR_MASK,
-			      ISR_PC_RX_FIFO_NOT_EMPTY, 0);
+	/* Route port 0x80 only once the IRQ that drains the FIFO is ready */
+	ret = ax_espi_snoop_enable_atu(snoop, io_addr, addr_size);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				     "Failed to configure ATU for PostCode\n");
 
-	platform_set_drvdata(pdev, snoop_axiado);
+	ret = devm_add_action_or_reset(&pdev->dev, ax_espi_snoop_disable_atu,
+				       snoop);
+	if (ret)
+		return ret;
+
+	ret = ax_espi_snoop_misc_register(snoop);
+	if (ret)
+		return ret;
 
 	dev_info(&pdev->dev,
-		 "eSPI Snoop%s (IRQ: %d, io_addr: 0x%04x, range: %u bytes) ->/dev/%s\n",
-		 snoop_axiado->use_cmd_fifo ? " with CMD FIFO" : "",
-		 snoop_axiado->irq, io_addr, addr_size, SNOOP_DEVICE_NAME);
+		 "port 0x%x-0x%x -> /dev/%s (IRQ %d)\n",
+		 io_addr, io_addr + addr_size - 1, DEVICE_NAME, irq);
 
 	return 0;
-
-err_disable_atu:
-	axiado_snoop_disable_atu(snoop_axiado);
-	return ret;
 }
 
-static void axiado_snoop_remove(struct platform_device *pdev)
+/* Stop routing on reboot: an undrained FIFO would stall the host */
+static void ax_espi_snoop_shutdown(struct platform_device *pdev)
 {
-	struct axiado_espi_snoop *snoop_axiado = platform_get_drvdata(pdev);
-
-	/* MASK PostCode interrupts - Writing 1 to mask bit = MASK = DISABLE interrupt */
-	snoop_atu_update_bits(snoop_axiado, ATU_ISR_MASK,
-			      ISR_PC_RX_FIFO_NOT_EMPTY, ISR_PC_RX_FIFO_NOT_EMPTY);
-
-	axiado_snoop_disable_atu(snoop_axiado);
-	axiado_snoop_cleanup_device(snoop_axiado);
+	ax_espi_snoop_disable_atu(platform_get_drvdata(pdev));
 }
 
-static const struct of_device_id axiado_snoop_of_match[] = {
-	{ .compatible = "axiado,ax3000-espi-snoop" },
+static const struct of_device_id ax_espi_snoop_of_match[] = {
+	{ .compatible = "axiado,ax3005-espi-snoop" },
 	{},
 };
-MODULE_DEVICE_TABLE(of, axiado_snoop_of_match);
+MODULE_DEVICE_TABLE(of, ax_espi_snoop_of_match);
 
-static struct platform_driver axiado_snoop_driver = {
-	.probe = axiado_snoop_probe,
-	.remove = axiado_snoop_remove,
+static struct platform_driver ax_espi_snoop_driver = {
+	.probe = ax_espi_snoop_probe,
+	.shutdown = ax_espi_snoop_shutdown,
 	.driver = {
-		.name = DRIVER_NAME,
-		.of_match_table = axiado_snoop_of_match,
+		.name = DEVICE_NAME,
+		.of_match_table = ax_espi_snoop_of_match,
+		/* An open /dev file would use freed data after an unbind */
+		.suppress_bind_attrs = true,
 	},
 };
 
-module_platform_driver(axiado_snoop_driver);
+module_platform_driver(ax_espi_snoop_driver);
 
-MODULE_AUTHOR("AXIADO CORPORATION");
-MODULE_DESCRIPTION("Axiado device interface to the eSPI Snoop device");
+MODULE_AUTHOR("Axiado Corporation");
+MODULE_DESCRIPTION("Axiado eSPI port 80 snoop driver");
 MODULE_LICENSE("GPL");
