@@ -4212,6 +4212,15 @@ W:	https://ez.analog.com/linux-software-drivers
 F:	Documentation/devicetree/bindings/pwm/adi,axi-pwmgen.yaml
 F:	drivers/pwm/pwm-axi-pwmgen.c
 
+AXIADO ESPI SNOOP DRIVER
+M:	Satya Jena <sjena@axiado.com>
+M:	Rajan Patel <rpatel@axiado.com>
+M:	Prasad Bolisetty <pbolisetty@axiado.com>
+L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
+S:	Maintained
+F:	Documentation/devicetree/bindings/soc/axiado/axiado,ax3005-espi-snoop.yaml
+F:	drivers/soc/axiado/axiado-espi-snoop.c
+
 AXIADO FAN CONTROL AND MONITOR DRIVER
 M:	Akhila Kavi <akavi@axiado.com>
 M:	Prasad Bolisetty <pbolisetty@axiado.com>
