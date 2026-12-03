@@ -4212,6 +4212,24 @@ W:	https://ez.analog.com/linux-software-drivers
 F:	Documentation/devicetree/bindings/pwm/adi,axi-pwmgen.yaml
 F:	drivers/pwm/pwm-axi-pwmgen.c
 
+AXIADO ESPI DRIVER
+M:	Satya Jena <sjena@axiado.com>
+M:	Rajan Patel <rpatel@axiado.com>
+M:	Prasad Bolisetty <pbolisetty@axiado.com>
+L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
+S:	Maintained
+F:	Documentation/devicetree/bindings/soc/axiado/axiado,ax3005-espi.yaml
+F:	drivers/soc/axiado/axiado-espi.c
+
+AXIADO ESPI KCS DRIVER
+M:	Satya Jena <sjena@axiado.com>
+M:	Rajan Patel <rpatel@axiado.com>
+M:	Prasad Bolisetty <pbolisetty@axiado.com>
+L:	openipmi-developer@lists.sourceforge.net (moderated for non-subscribers)
+S:	Maintained
+F:	Documentation/devicetree/bindings/ipmi/axiado,ax3005-kcs-bmc.yaml
+F:	drivers/char/ipmi/kcs_bmc_axiado.c
+
 AXIADO ESPI SNOOP DRIVER
 M:	Satya Jena <sjena@axiado.com>
 M:	Rajan Patel <rpatel@axiado.com>
