@@ -485,6 +485,23 @@ int crg_udc_reset_data_struct(struct crg_gadget_dev *crg_udc)
 	return 0;
 }
 
+static bool crg_udc_iman_pending(struct crg_gadget_dev *crg_udc)
+{
+	const u32 mask = CRG_U3DC_IMAN_INT_PEND | CRG_U3DC_IMAN_INT_EN;
+	int i;
+
+	if (!(readl(&crg_udc->uccr->control) & CRG_U3DC_CTRL_INT_EN))
+		return false;
+
+	for (i = 0; i < CRG_RING_NUM; i++) {
+		if (crg_udc->uicr[i] &&
+		    (readl(&crg_udc->uicr[i]->iman) & mask) == mask)
+			return true;
+	}
+
+	return false;
+}
+
 static void crg_gadget_handle_interrupt(struct crg_gadget_dev *crg_udc)
 {
 	struct crg_uccr __iomem *uccr = crg_udc->uccr;
@@ -529,10 +546,12 @@ static void crg_gadget_handle_interrupt(struct crg_gadget_dev *crg_udc)
 		return;
 	}
 
-	if (tmp_status & CRG_U3DC_STATUS_EINT) {
+	if ((tmp_status & CRG_U3DC_STATUS_EINT) ||
+	    crg_udc_iman_pending(crg_udc)) {
 		int i;
 
-		writel(CRG_U3DC_STATUS_EINT, &uccr->status);
+		if (tmp_status & CRG_U3DC_STATUS_EINT)
+			writel(CRG_U3DC_STATUS_EINT, &uccr->status);
 
 		for (i = 0; i < CRG_RING_NUM; i++) {
 			ret = crg_udc_process_event_ring(crg_udc, i, &flags);
@@ -567,7 +586,8 @@ static irqreturn_t crg_udc_common_irq(int irq, void *dev)
 	struct crg_uccr __iomem *uccr = crg_udc->uccr;
 	u32 status = readl(&uccr->status);
 
-	if (!(status & (CRG_U3DC_STATUS_EINT | CRG_U3DC_STATUS_SYS_ERR)))
+	if (!(status & (CRG_U3DC_STATUS_EINT | CRG_U3DC_STATUS_SYS_ERR)) &&
+	    !crg_udc_iman_pending(crg_udc))
 		return IRQ_NONE;
 
 	return IRQ_WAKE_THREAD;
