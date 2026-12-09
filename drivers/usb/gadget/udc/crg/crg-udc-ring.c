@@ -288,10 +288,14 @@ int crg_udc_process_event_ring(struct crg_gadget_dev *crg_udc, int index,
 			erdp = event_trb_virt_to_dma(udc_event,
 						     udc_event->evt_dq_pt);
 			if (!dma_mapping_error(crg_udc->dev, erdp)) {
+				/*
+				 * Advance ERDP without clearing EHB (W1C) while
+				 * draining a batch; clearing EHB mid-drain may
+				 * let hardware re-assert IMAN.IP before empty.
+				 * EHB is cleared once after the loop exits.
+				 */
 				writel(upper_32_bits(erdp), &uicr->erdphi);
-				writel(lower_32_bits(erdp) |
-					       CRG_U3DC_ERDPLO_EHB,
-				       &uicr->erdplo);
+				writel(lower_32_bits(erdp), &uicr->erdplo);
 			}
 			spin_unlock_irqrestore(&crg_udc->udc_lock, *flags);
 			cond_resched();
