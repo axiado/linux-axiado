@@ -141,6 +141,7 @@
 
 #define CDNS_I2C_BROKEN_HOLD_BIT	BIT(0)
 #define CDNS_I2C_QUIRKS_ENABLE_SMBUS_QUICK_CFG BIT(1)
+#define CDNS_I2C_QUIRKS_SLAVE_HOLD	BIT(2)
 #define CDNS_I2C_POLL_US	100000
 #define CDNS_I2C_POLL_US_ATOMIC	10
 #define CDNS_I2C_TIMEOUT_US	500000
@@ -388,11 +389,16 @@ static void cdns_i2c_set_mode(enum cdns_i2c_mode mode, struct cdns_i2c *id)
 		 */
 		usleep_range(115, 125);
 		break;
-	case CDNS_I2C_MODE_SLAVE:
+	case CDNS_I2C_MODE_SLAVE: {
+		u32 ctrl_reg = id->slave_ctrl_reg_diva_divb &
+			       CDNS_I2C_CR_SLAVE_EN_MASK;
+
+		if ((id->quirks & CDNS_I2C_QUIRKS_SLAVE_HOLD) &&
+		    !(id->quirks & CDNS_I2C_BROKEN_HOLD_BIT))
+			ctrl_reg |= CDNS_I2C_CR_HOLD;
+
 		/* Enable i2c slave */
-		cdns_i2c_writereg(id->slave_ctrl_reg_diva_divb &
-				  CDNS_I2C_CR_SLAVE_EN_MASK,
-				  CDNS_I2C_CR_OFFSET);
+		cdns_i2c_writereg(ctrl_reg, CDNS_I2C_CR_OFFSET);
 
 		/* Setting slave address */
 		cdns_i2c_writereg(id->slave->addr & CDNS_I2C_ADDR_MASK,
@@ -402,6 +408,7 @@ static void cdns_i2c_set_mode(enum cdns_i2c_mode mode, struct cdns_i2c *id)
 		cdns_i2c_writereg(CDNS_I2C_IXR_SLAVE_INTR_MASK,
 				  CDNS_I2C_IER_OFFSET);
 		break;
+	}
 	}
 }
 
@@ -1757,6 +1764,10 @@ static int cdns_i2c_probe(struct platform_device *pdev)
 		const struct cdns_platform_data *data = match->data;
 		id->quirks = data->quirks;
 	}
+
+	if (of_device_is_compatible(pdev->dev.of_node, "axiado,ax3005-i2c") &&
+	    of_property_read_bool(pdev->dev.of_node, "axiado,slave-hold"))
+		id->quirks |= CDNS_I2C_QUIRKS_SLAVE_HOLD;
 
 	id->rinfo.pinctrl = devm_pinctrl_get(&pdev->dev);
 	if (IS_ERR(id->rinfo.pinctrl)) {
