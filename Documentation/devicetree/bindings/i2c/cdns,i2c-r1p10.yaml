@@ -59,6 +59,16 @@ properties:
   power-domains:
     maxItems: 1
 
+  axiado,slave-hold:
+    type: boolean
+    description:
+      Set CR.HOLD while the controller runs in slave mode, so SCL is held
+      low until the host has serviced the FIFO. Without it, a delayed slave
+      interrupt can let the read phase of a combined write+read transfer
+      start before the write phase is serviced; the controller then sends
+      0x00 without clock stretching. Only valid for axiado,ax3005-i2c, and
+      meant for buses with a slow slave backend such as a virtual EEPROM.
+
 required:
   - compatible
   - reg
